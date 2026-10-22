@@ -180,7 +180,12 @@ func (r *Runner) Run(ctx context.Context, dir string, args ...string) error {
 	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	err := cmd.Run()
+	if err != nil {
+		// 失败立即打印, 不等重试/最终 FAIL 才可见.
+		Logf("  [失败] %s: %v", display, err)
+	}
+	return err
 }
 
 // RunWithTimeout 是 Run 的便捷封装: timeout > 0 时派生带超时的子 ctx.
