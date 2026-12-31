@@ -69,7 +69,7 @@ func main() {
 	}
 	fmt.Printf("[git] %s", out)
 
-	// auto 模式: 按本地 Git 版本解析为实际模式 (snip/full), 见 docs/design/prd-auto-mode.md.
+	// auto 模式: 按本地 Git 版本解析为实际模式 (snip/full).
 	// 必须在 puller.Get 之前: auto 是 CLI 层虚拟值, 未注册到模式注册表.
 	if opts.Mode == "auto" {
 		resolved, reason := resolveAutoMode(string(out))

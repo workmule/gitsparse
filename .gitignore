@@ -7,6 +7,11 @@
 testcase
 todo.md
 
+# 本地设计/PRD/issue 拆分文档, 不入库
+docs/**
+docs/design/
+docs/issues/
+
 # 过滤生成的中间文件
 output
 gitsparse

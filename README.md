@@ -1,39 +1,64 @@
 # gitsparse
 
-从 Git 仓库中快速拉取**指定目录**的轻量级命令行工具。基于 Git 的 `shallow clone`（`--depth=1`）+ 本地缓存 + 目录拷贝实现，仅下载你需要的目录，大幅节省时间和带宽。
+**English** | [简体中文](README.zh-CN.md)
 
-## 特性
+A single Go CLI binary that copies **only the directories or file globs you need** from a Git repo into any `-output` directory, without downloading the full history. It wraps a **shallow fetch (`--depth=1`)** with optional **cone sparse-checkout** (`snip` mode), a **reusable local cache** keyed by `repo|ref|mode`, and path copying; retries, timeouts and Git LFS are handled for you. Built for CI/CD jobs and large monorepos where a full `git clone` wastes bandwidth.
 
-- **浅克隆** — 使用 `--depth=1`，不拉取完整历史
-- **本地缓存复用** — 同一 `repo + ref` 的 git 仓库缓存复用，二次拉取只需 `fetch + reset`，秒级完成
-- **自动重试** — 网络操作（clone / fetch / LFS pull）失败或超时后自动重试
-- **超时控制** — 可为每个网络操作设置超时
-- **Git LFS 支持** — 自动检测 LFS 文件并按需拉取大文件
-- **缓存自动清理** — 超过 TTL 的缓存条目自动清理
+```bash
+go install github.com/workmule/gitsparse@latest
+gitsparse -repo https://github.com/numpy/numpy.git -ref main -dirs numpy -output ./numpy
+```
 
-## 适用场景
+## Why not just use git?
 
-- CI/CD 流水线中只拉取构建所需的子目录
-- 从大型 monorepo 中提取部分代码
-- 快速查看大型仓库中某个目录的内容
-- 网络带宽受限环境下按需拉取
+| Approach | What you end up with |
+|---|---|
+| `git clone` / tarball download | The whole repo (and history), however little you need |
+| `git sparse-checkout` | A sparse worktree in a repo you must `init`/`set` yourself; no copy-out to a separate directory, retries or cache |
+| `git clone --filter=blob:none --sparse` | Needs partial-clone support on the server and Git 2.25+; still a repo, not a plain output directory |
+| `gitsparse` | One command → selected dirs/globs copied to `-output`; cached, retried, timeout-bounded; `full` mode works on Git 2.0+ |
 
-## 安装
+## Features
 
-### 方式一：`go install`（推荐）
+- **Shallow fetch** — `fetch --depth=1`, no full history
+- **Multiple pull modes** — `full` (full shallow checkout, maximum compatibility) and `snip` (sparse-checkout cone, Git 2.25+); `auto` picks by local Git version
+- **Directories or globs** — `-dirs` copies whole directories, `-files` copies glob matches keeping the original layout
+- **Reusable cache** — one cached repo per `repo + ref + mode`; later runs only `fetch + reset`
+- **Automatic retries** — retries for network steps, plus an overall retry that cleans a broken work dir
+- **Timeouts** — per git command and for the whole run
+- **Git LFS support** — detects LFS pointers and pulls only the requested paths
+- **Cache cleanup** — entries older than the TTL are removed
+
+## Pull modes
+
+| `-mode` | Behavior | Git |
+|---|---|---|
+| `full` (default) | `git init` + `fetch --depth=1` + checkout, then copy requested paths to `-output` | 2.0+ |
+| `snip` | `sparse-checkout init --cone` + `set <dirs>` — only requested directories are checked out | 2.25+ |
+| `auto` | Picks `snip` on Git ≥ 2.25, otherwise `full`; logs the decision | either |
+
+## Use cases
+
+- Pulling only the subdirectories a CI/CD build needs
+- Extracting part of a large monorepo
+- Inspecting one directory of a large repo quickly
+- On-demand fetching on bandwidth-limited networks
+
+## Installation
+
+### Option 1: `go install` (recommended)
 
 ```bash
 go install github.com/workmule/gitsparse@latest
 ```
 
-安装后，二进制文件 `gitsparse` 会放在 `$GOPATH/bin`（或 `$GOBIN`）目录下，确保该目录已加入 `PATH`：
+The `gitsparse` binary lands in `$GOPATH/bin` (or `$GOBIN`); make sure it is on `PATH`:
 
 ```bash
-# 确认安装
 gitsparse -h
 ```
 
-### 方式二：从源码构建
+### Option 2: build from source
 
 ```bash
 git clone git@github.com:workmule/gitsparse.git
@@ -41,9 +66,9 @@ cd gitsparse
 go build -o gitsparse .
 ```
 
-### 方式三：`go run` 直接运行
+### Option 3: `go run`
 
-无需安装，直接运行：
+No install needed:
 
 ```bash
 go run github.com/workmule/gitsparse@latest \
@@ -52,41 +77,46 @@ go run github.com/workmule/gitsparse@latest \
     -dirs numpy
 ```
 
-### 前置依赖
+### Prerequisites
 
-- **Go** 1.22+（仅构建时需要）
-- **Git** 2.0+（基础 clone / fetch / checkout 即可，无版本特殊要求）
-- **Git LFS**（可选，仓库包含 LFS 文件时需要）
+- **Go** 1.22+ (build only)
+- **Git** 2.0+ for `full`; 2.25+ for `snip` (see [Git version compatibility](#git-version-compatibility))
+- **Git LFS** (optional, needed when the repo contains LFS files)
 
-## 使用方法
-
-### 基本用法
+## Usage
 
 ```bash
-gitsparse -repo <仓库URL> -ref <分支/标签/commit> -dirs <目录1,目录2,...> [-files <pattern1,pattern2,...>]
+gitsparse -repo <url> -ref <branch|tag|sha> [-dirs <dir1,dir2,...>] [-files <glob1,glob2,...>]
 ```
 
-### 参数说明
+`-dirs` or `-files` (or both) is required.
 
-| 参数 | 默认值 | 说明 |
+### Flags
+
+| Flag | Default | Description |
 |---|---|---|
-| `-repo` | （必填） | Git 仓库 URL |
-| `-ref` | （必填） | Git 引用：分支名、标签名或 commit SHA |
-| `-dirs` | （可选） | 要拉取的目录路径（整目录拷贝），多个用逗号分隔；与 `-files` 至少给一个 |
-| `-files` | （可选） | 要拉取的文件路径或 glob 模式，如 `common/protocol/*.xml`，多个逗号分隔；输出保持原目录结构；匹配项位于 `-dirs` 目录内时跳过（整目录已覆盖） |
-| `-output` | `.` | 输出目录 |
-| `-timeout` | `1m` | 每个网络操作的超时时间；`0` = 不限时 |
-| `-retries` | `3` | 网络操作失败后的重试次数 |
-| `-cache-dir` | `/tmp/gitsparse-cache` | 缓存目录 |
-| `-cache-ttl` | `24h` | 缓存 TTL；超过此时间的条目自动清理；`0` = 不清理 |
-| `-no-cache` | `false` | 跳过缓存，强制重新克隆 |
-| `-no-lfs` | `false` | 跳过 Git LFS 拉取（LFS 文件将保持为指针，非真实内容） |
-| `-skip-missing-dirs` | `false` | `-dirs` 中仓库里不存在的目录跳过而不报错 |
-| `-skip-missing-files` | `false` | `-files` 中无匹配文件的 pattern 跳过而不报错 |
+| `-repo` | (required) | Git repository URL |
+| `-ref` | (required) | Git ref: branch, tag, or commit SHA |
+| `-dirs` | (optional) | Comma-separated directory paths (whole-directory copy); at least one of `-dirs`/`-files` |
+| `-files` | (optional) | Comma-separated file paths or globs, e.g. `common/protocol/*.xml`; output keeps the directory layout; matches inside `-dirs` are skipped as duplicates |
+| `-mode` | `full` | Pull mode: `full`, `snip`, `auto` (see [Pull modes](#pull-modes)) |
+| `-output` | `.` | Output directory |
+| `-timeout` | `1m` | Timeout per git command; `0` = no limit |
+| `-total-timeout` | `0` | Timeout for the entire run; `0` = no limit |
+| `-retries` | `3` | Retry count for network steps (fetch / LFS pull) |
+| `-fetch-retries` | `1` | Overall retries of the fetch step (clean work dir and re-run); `0` = no overall retry |
+| `-cache-dir` | `$TMPDIR/gitsparse-cache` | Cache root directory |
+| `-cache-ttl` | `24h` | Cache TTL; entries older than this are cleaned up; `0` = no cleanup |
+| `-no-cache` | `false` | Bypass the cache, force a fresh fetch |
+| `-no-lfs` | `false` | Skip Git LFS pull (LFS files stay as pointers, not real content) |
+| `-skip-missing-dirs` | `false` | Skip `-dirs` paths that don't exist in the repo instead of failing |
+| `-skip-missing-files` | `false` | Skip `-files` globs that match nothing instead of failing |
+| `-list-modes` | `false` | Print available pull modes and exit |
+| `-version` | `false` | Print version and exit |
 
-### 示例
+### Examples
 
-拉取 NumPy 的 `numpy` 目录：
+Pull the `numpy` directory:
 
 ```bash
 gitsparse \
@@ -96,7 +126,7 @@ gitsparse \
     -output ./output
 ```
 
-拉取多个目录：
+Pull multiple directories:
 
 ```bash
 gitsparse \
@@ -106,7 +136,7 @@ gitsparse \
     -output ./vscode-src
 ```
 
-按 glob 模糊匹配拉取文件（输出保持目录结构，仅拷贝匹配文件）：
+Pull files by glob (output keeps the directory layout, only matching files are copied):
 
 ```bash
 gitsparse \
@@ -116,9 +146,9 @@ gitsparse \
     -output ./numpy-files
 ```
 
-`-dirs` 与 `-files` 可组合使用：整目录 + 指定类型文件；匹配项落在 `-dirs` 目录内时自动去重不重复拷贝。
+`-dirs` and `-files` can be combined: whole directories plus selected file types; matches inside `-dirs` are deduplicated.
 
-拉取特定 commit：
+Pull a specific commit:
 
 ```bash
 gitsparse \
@@ -128,75 +158,68 @@ gitsparse \
     -output ./torch
 ```
 
-跳过缓存、设置超时和重试：
+Let the tool choose the mode, disable the cache, set timeouts and retries:
 
 ```bash
 gitsparse \
     -repo https://github.com/numpy/numpy.git \
     -ref main \
     -dirs numpy \
+    -mode auto \
     -no-cache \
     -timeout 10m \
+    -total-timeout 30m \
     -retries 5
 ```
 
-### 使用 Makefile
+### Using the Makefile
 
-项目附带 Makefile，方便快速测试：
+The Makefile provides quick test targets:
 
 ```bash
-# 使用默认配置测试（拉取 numpy）
+# Test with defaults (pulls numpy)
 make run
 
-# 自定义参数
+# Custom arguments
 make run REPO=https://github.com/pytorch/pytorch.git REF=main DIRS=torch
 
-# 构建二进制
+# Build the binary (runs checks first)
 make build
 
-# 清理输出
+# Clean the output
 make clean
 
-# 清理所有缓存
+# Clean all caches
 make clean-cache
 ```
 
-## 工作流程
+## How it works
 
 ```
-1. 浅克隆 (--depth=1 --branch <ref>)     → 仅下载最新提交，检出全部文件到缓存目录
-   ├─ 首次: git clone --depth=1 --branch <ref> <repo> <cachedir>
-   └─ 缓存命中: git fetch --depth=1 origin <ref> + git reset --hard origin/<ref>
-2. LFS pull (如果检测到 LFS 文件)          → 按需拉取大文件（仅指定目录）
-3. 拷贝到输出目录                          → 将指定子目录复制到 -output 指定位置
-4. 清理过期缓存                            → 删除超过 TTL 的缓存条目
+1. Cache check + fetch        → fresh: git init + remote add + fetch --depth=1 --no-tags origin <ref>
+                                + checkout FETCH_HEAD (snip adds sparse-checkout init --cone + set <dirs>)
+                                cache hit: fetch --depth=1 + reset --hard (snip re-applies sparse config)
+2. LFS pull (if LFS found)   → git lfs pull --include=<dirs,globs>
+3. Copy to -output           → whole dirs first, then glob matches (dedup against -dirs)
+4. Clean expired cache       → remove entries older than TTL
 ```
 
-> **设计说明 (v2.0)**：旧版 (v1.x) 使用 `sparse-checkout` 机制（`--no-checkout` +
-> `core.sparseCheckout` + 手写 `.git/info/sparse-checkout` + `read-tree`），在不同
-> Git 版本 / cone 模式 / 缓存复用场景下反复出问题（文件丢失、skip-worktree 残留、
-> no-op checkout 等）。v2.0 改用最简单直接的 git 用法：完整 clone 到缓存目录，
-> 再拷贝指定子目录。代价是缓存目录会检出全部文件（而非只检出指定目录），但
-> `--depth=1` 浅克隆本身只下载最新提交的对象，工作区文件是本地 checkout，不增加
-> 网络流量。
+> **Design note**: v2.0 replaced the fragile hand-written `sparse-checkout` setup of v1.x with a full shallow checkout into the cache plus directory copying — `--depth=1` downloads only the latest commit's objects, so checkout does not add network traffic. Since v2.1, `snip` mode uses cone sparse-checkout where Git supports it, to save checkout time and disk space.
 
-## Git 版本兼容性
+## Git version compatibility
 
-本工具 v2.0 只使用最基础的 git 命令（`clone` / `fetch` / `checkout` / `reset`），
-不依赖 `sparse-checkout`、`cone 模式` 等 Git 2.25+ 特性，兼容性最好。
+- **`full`** uses only basic git commands (`init` / `remote` / `fetch` / `checkout` / `reset`), works on Git 2.0+
+- **`snip`** needs `git sparse-checkout init --cone` (Git 2.25+); on older Git it fails with a message suggesting `-mode full`
+- **`auto`** parses `git --version` at startup: ≥ 2.25 → `snip`, otherwise (or on unparsable output) → `full`
+- Startup prints the Git version as `[git] git version x.y.z` for pipeline diagnostics. Distributions may strip features; use `-mode full` explicitly if that happens.
 
-- **Git 2.0+**：完全支持
-- 启动日志会打印 Git 版本：`[git] git version x.y.z`，便于流水线环境排查
+## Caching
 
-## 缓存机制
-
-- 缓存 key 基于 `repo URL + ref` 的 SHA-256 哈希（前 12 位）
-- 缓存目录是一个完整的 git 仓库（含工作区，全量检出）
-- 同一 `repo + ref` 的第二次拉取会复用缓存：`git fetch --depth=1 origin <ref>` +
-  `git reset --hard origin/<ref>` 更新到最新版本，跳过 clone 步骤
-- fetch 失败不致命（可能是离线运行），继续使用缓存旧版本
-- 如果 `reset --hard` 失败（缓存损坏），会自动清除缓存并提示重新运行
-- 可通过 `-cache-ttl` 设置缓存过期时间，或 `-no-cache` 完全禁用缓存
+- Cache key = first 12 chars of SHA-256 over `repo|ref|mode`; the mode isolates `full` and `snip` workspaces, which are not compatible
+- Each cache entry is a full git repo with a worktree; `-dirs` and `-files` share the same cache
+- On a cache hit, `git fetch --depth=1 origin <ref>` + `git reset --hard` bring it up to date; a missing or damaged entry triggers a fresh fetch
+- Fetch failures are retried (`-retries` per step, `-fetch-retries` for the whole step); the run fails after retries are exhausted
+- `-no-cache` forces a fresh fetch; `-cache-ttl` controls cleanup of stale entries
 
 ## License
 
