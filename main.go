@@ -1,3 +1,8 @@
+// Command gitsparse copies only the directories or file globs you need from a
+// Git repository into an output directory. It uses a shallow fetch (--depth=1),
+// optional cone sparse-checkout (snip mode), and a reusable local cache keyed
+// by repo|ref|mode, with retries, timeouts and Git LFS support. It targets
+// CI/CD jobs and large monorepos where a full git clone wastes bandwidth.
 package main
 
 import (
